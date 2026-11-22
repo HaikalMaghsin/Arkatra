@@ -1,0 +1,791 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==================== ENUMS ====================
+enum ContactType { CUSTOMER VENDOR BOTH }
+enum ItemType { PRODUCT SERVICE }
+enum AccountType { ASSET LIABILITY EQUITY REVENUE EXPENSE }
+enum NormalBalance { DEBIT CREDIT }
+enum JournalStatus { DRAFT POSTED VOID }
+enum DocumentStatus { DRAFT PENDING_APPROVAL APPROVED SENT PARTIAL PAID COMPLETED REJECTED VOID }
+enum PaymentDirection { INBOUND OUTBOUND }
+enum StockMovementType { IN OUT ADJUSTMENT TRANSFER }
+enum ProjectStatus { PLANNING ACTIVE ON_HOLD COMPLETED CANCELLED }
+
+// ==================== MODUL 1: CORE, ORGANISASI & RBAC (8) ====================
+model Workspace {
+  id            String   @id @default(cuid())
+  name          String
+  slug          String   @unique
+  sector        String?
+  currency      String   @default("IDR")
+  initialPrompt String?  @map("initial_prompt")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  branches          Branch[]
+  departments       Department[]
+  members           WorkspaceMember[]
+  roles             Role[]
+  contacts          Contact[]
+  itemCategories    ItemCategory[]
+  items             Item[]
+  taxRates          TaxRate[]
+  documentSequences DocumentSequence[]
+  accounts          ChartOfAccount[]
+  fiscalPeriods     FiscalPeriod[]
+  journalEntries    JournalEntry[]
+  auditLogs         AuditLog[]
+  quotations        Quotation[]
+  salesOrders       SalesOrder[]
+  invoices          Invoice[]
+  payments          Payment[]
+  purchaseRequests  PurchaseRequest[]
+  purchaseOrders    PurchaseOrder[]
+  vendorBills       VendorBill[]
+  approvalRules     ApprovalRule[]
+  approvalLogs      ApprovalLog[]
+  warehouses        Warehouse[]
+  stockMovements    StockMovement[]
+  stockOpnames      StockOpname[]
+  projects          Project[]
+  pages             WorkspacePage[]
+  aiGenerationLogs  AiGenerationLog[]
+
+  @@map("workspaces")
+}
+
+model Branch {
+  id           String   @id @default(cuid())
+  workspaceId  String   @map("workspace_id")
+  code         String
+  name         String
+  address      String?
+  isHeadOffice Boolean  @default(false) @map("is_head_office")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  departments Department[]
+  warehouses  Warehouse[]
+
+  @@unique([workspaceId, code])
+  @@index([workspaceId])
+  @@map("branches")
+}
+
+model Department {
+  id          String   @id @default(cuid())
+  workspaceId String   @map("workspace_id")
+  branchId    String?  @map("branch_id")
+  code        String
+  name        String
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  workspace Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  branch    Branch?           @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  members   WorkspaceMember[]
+
+  @@unique([workspaceId, code])
+  @@index([workspaceId])
+  @@map("departments")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String?  @map("password_hash")
+  avatarUrl    String?  @map("avatar_url")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  memberships      WorkspaceMember[]
+  auditLogs        AuditLog[]
+  approvalLogs     ApprovalLog[]
+  aiGenerationLogs AiGenerationLog[]
+
+  @@map("users")
+}
+
+model WorkspaceMember {
+  id           String   @id @default(cuid())
+  workspaceId  String   @map("workspace_id")
+  userId       String   @map("user_id")
+  roleId       String   @map("role_id")
+  departmentId String?  @map("department_id")
+  isActive     Boolean  @default(true) @map("is_active")
+  joinedAt     DateTime @default(now()) @map("joined_at")
+
+  workspace  Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role       Role        @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  department Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  @@unique([workspaceId, userId])
+  @@index([workspaceId])
+  @@map("workspace_members")
+}
+
+model Role {
+  id          String   @id @default(cuid())
+  workspaceId String   @map("workspace_id")
+  name        String
+  description String?
+  isSystem    Boolean  @default(false) @map("is_system")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  workspace       Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  members         WorkspaceMember[]
+  rolePermissions RolePermission[]
+  approvalRules   ApprovalRule[]
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+  @@map("roles")
+}
+
+model Permission {
+  id          String  @id @default(cuid())
+  code        String  @unique
+  module      String
+  description String?
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String @map("role_id")
+  permissionId String @map("permission_id")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+// ==================== MODUL 2: MASTER DATA & PAJAK (5) ====================
+model Contact {
+  id               String      @id @default(cuid())
+  workspaceId      String      @map("workspace_id")
+  type             ContactType
+  name             String
+  email            String?
+  phone            String?
+  taxId            String?     @map("tax_id")
+  address          String?
+  paymentTermsDays Int         @default(30) @map("payment_terms_days")
+  metadataJson     Json?       @map("metadata_json")
+  createdAt        DateTime    @default(now()) @map("created_at")
+
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  quotations     Quotation[]
+  salesOrders    SalesOrder[]
+  invoices       Invoice[]
+  purchaseOrders PurchaseOrder[]
+  vendorBills    VendorBill[]
+  projects       Project[]
+
+  @@index([workspaceId, type])
+  @@map("contacts")
+}
+
+model ItemCategory {
+  id          String @id @default(cuid())
+  workspaceId String @map("workspace_id")
+  name        String
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  items     Item[]
+
+  @@unique([workspaceId, name])
+  @@map("item_categories")
+}
+
+model Item {
+  id               String   @id @default(cuid())
+  workspaceId      String   @map("workspace_id")
+  categoryId       String?  @map("category_id")
+  sku              String
+  name             String
+  type             ItemType @default(PRODUCT)
+  unit             String   @default("pcs")
+  defaultPrice     Decimal  @default(0) @map("default_price") @db.Decimal(18, 2)
+  defaultCost      Decimal  @default(0) @map("default_cost") @db.Decimal(18, 2)
+  incomeAccountId  String?  @map("income_account_id")
+  expenseAccountId String?  @map("expense_account_id")
+  metadataJson     Json?    @map("metadata_json")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  workspace       Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  category        ItemCategory?    @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  incomeAccount   ChartOfAccount?  @relation("ItemIncomeAccount", fields: [incomeAccountId], references: [id], onDelete: SetNull)
+  expenseAccount  ChartOfAccount?  @relation("ItemExpenseAccount", fields: [expenseAccountId], references: [id], onDelete: SetNull)
+  invoiceLines    InvoiceLine[]
+  vendorBillLines VendorBillLine[]
+  stockLevels     StockLevel[]
+  stockMovements  StockMovement[]
+
+  @@unique([workspaceId, sku])
+  @@index([workspaceId])
+  @@map("items")
+}
+
+model TaxRate {
+  id          String  @id @default(cuid())
+  workspaceId String  @map("workspace_id")
+  name        String
+  ratePercent Decimal @map("rate_percent") @db.Decimal(5, 2)
+  isInclusive Boolean @default(false) @map("is_inclusive")
+  isActive    Boolean @default(true) @map("is_active")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, name])
+  @@map("tax_rates")
+}
+
+model DocumentSequence {
+  id          String @id @default(cuid())
+  workspaceId String @map("workspace_id")
+  docType     String @map("doc_type")
+  prefix      String
+  nextNumber  Int    @default(1) @map("next_number")
+  padding     Int    @default(4)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, docType])
+  @@map("document_sequences")
+}
+
+// ==================== MODUL 3: AKUNTANSI (R2R) & AUDIT (5) ====================
+model ChartOfAccount {
+  id            String        @id @default(cuid())
+  workspaceId   String        @map("workspace_id")
+  code          String
+  name          String
+  accountType   AccountType   @map("account_type")
+  normalBalance NormalBalance @map("normal_balance")
+  parentId      String?       @map("parent_id")
+  isActive      Boolean       @default(true) @map("is_active")
+
+  workspace    Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  parent       ChartOfAccount?  @relation("AccountHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children     ChartOfAccount[] @relation("AccountHierarchy")
+  journalLines JournalLine[]
+  payments     Payment[]
+  incomeItems  Item[]           @relation("ItemIncomeAccount")
+  expenseItems Item[]           @relation("ItemExpenseAccount")
+
+  @@unique([workspaceId, code])
+  @@index([workspaceId, accountType])
+  @@map("chart_of_accounts")
+}
+
+model FiscalPeriod {
+  id          String   @id @default(cuid())
+  workspaceId String   @map("workspace_id")
+  name        String
+  startDate   DateTime @map("start_date")
+  endDate     DateTime @map("end_date")
+  isClosed    Boolean  @default(false) @map("is_closed")
+
+  workspace      Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  journalEntries JournalEntry[]
+
+  @@unique([workspaceId, name])
+  @@map("fiscal_periods")
+}
+
+model JournalEntry {
+  id             String        @id @default(cuid())
+  workspaceId    String        @map("workspace_id")
+  fiscalPeriodId String?       @map("fiscal_period_id")
+  entryNumber    String        @map("entry_number")
+  entryDate      DateTime      @map("entry_date")
+  referenceType  String?       @map("reference_type")
+  referenceId    String?       @map("reference_id")
+  description    String?
+  status         JournalStatus @default(DRAFT)
+  reversedById   String?       @map("reversed_by_id")
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  fiscalPeriod FiscalPeriod? @relation(fields: [fiscalPeriodId], references: [id], onDelete: SetNull)
+  lines        JournalLine[]
+
+  @@unique([workspaceId, entryNumber])
+  @@index([workspaceId, entryDate])
+  @@map("journal_entries")
+}
+
+model JournalLine {
+  id             String  @id @default(cuid())
+  journalEntryId String  @map("journal_entry_id")
+  accountId      String  @map("account_id")
+  debit          Decimal @default(0) @db.Decimal(18, 2)
+  credit         Decimal @default(0) @db.Decimal(18, 2)
+  memo           String?
+
+  journalEntry JournalEntry   @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
+  account      ChartOfAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([journalEntryId])
+  @@index([accountId])
+  @@map("journal_lines")
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  workspaceId String   @map("workspace_id")
+  actorId     String?  @map("actor_id")
+  entityType  String   @map("entity_type")
+  entityId    String   @map("entity_id")
+  action      String
+  beforeJson  Json?    @map("before_json")
+  afterJson   Json?    @map("after_json")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  actor     User?     @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, entityType, entityId])
+  @@map("audit_logs")
+}
+
+// ==================== MODUL 4: PENJUALAN / O2C (5) ====================
+model Quotation {
+  id              String         @id @default(cuid())
+  workspaceId     String         @map("workspace_id")
+  customerId      String         @map("customer_id")
+  quotationNumber String         @map("quotation_number")
+  validUntil      DateTime?      @map("valid_until")
+  status          DocumentStatus @default(DRAFT)
+  totalAmount     Decimal        @default(0) @map("total_amount") @db.Decimal(18, 2)
+  metadataJson    Json?          @map("metadata_json")
+  createdAt       DateTime       @default(now()) @map("created_at")
+
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  customer    Contact      @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  salesOrders SalesOrder[]
+
+  @@unique([workspaceId, quotationNumber])
+  @@map("quotations")
+}
+
+model SalesOrder {
+  id           String         @id @default(cuid())
+  workspaceId  String         @map("workspace_id")
+  customerId   String         @map("customer_id")
+  quotationId  String?        @map("quotation_id")
+  orderNumber  String         @map("order_number")
+  orderDate    DateTime       @default(now()) @map("order_date")
+  status       DocumentStatus @default(DRAFT)
+  totalAmount  Decimal        @default(0) @map("total_amount") @db.Decimal(18, 2)
+  metadataJson Json?          @map("metadata_json")
+  createdAt    DateTime       @default(now()) @map("created_at")
+
+  workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  customer  Contact    @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  quotation Quotation? @relation(fields: [quotationId], references: [id], onDelete: SetNull)
+  invoices  Invoice[]
+
+  @@unique([workspaceId, orderNumber])
+  @@map("sales_orders")
+}
+
+model Invoice {
+  id            String         @id @default(cuid())
+  workspaceId   String         @map("workspace_id")
+  customerId    String         @map("customer_id")
+  salesOrderId  String?        @map("sales_order_id")
+  projectId     String?        @map("project_id")
+  invoiceNumber String         @map("invoice_number")
+  issueDate     DateTime       @default(now()) @map("issue_date")
+  dueDate       DateTime       @map("due_date")
+  status        DocumentStatus @default(DRAFT)
+  subtotal      Decimal        @default(0) @db.Decimal(18, 2)
+  taxAmount     Decimal        @default(0) @map("tax_amount") @db.Decimal(18, 2)
+  totalAmount   Decimal        @default(0) @map("total_amount") @db.Decimal(18, 2)
+  paidAmount    Decimal        @default(0) @map("paid_amount") @db.Decimal(18, 2)
+  metadataJson  Json?          @map("metadata_json")
+  createdAt     DateTime       @default(now()) @map("created_at")
+
+  workspace  Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  customer   Contact       @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  salesOrder SalesOrder?   @relation(fields: [salesOrderId], references: [id], onDelete: SetNull)
+  project    Project?      @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  lines      InvoiceLine[]
+
+  @@unique([workspaceId, invoiceNumber])
+  @@index([workspaceId, status])
+  @@map("invoices")
+}
+
+model InvoiceLine {
+  id          String  @id @default(cuid())
+  invoiceId   String  @map("invoice_id")
+  itemId      String? @map("item_id")
+  description String
+  quantity    Decimal @default(1) @db.Decimal(14, 4)
+  unitPrice   Decimal @default(0) @map("unit_price") @db.Decimal(18, 2)
+  lineTotal   Decimal @default(0) @map("line_total") @db.Decimal(18, 2)
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  item    Item?   @relation(fields: [itemId], references: [id], onDelete: SetNull)
+
+  @@index([invoiceId])
+  @@map("invoice_lines")
+}
+
+model Payment {
+  id            String           @id @default(cuid())
+  workspaceId   String           @map("workspace_id")
+  direction     PaymentDirection
+  referenceType String           @map("reference_type")
+  referenceId   String           @map("reference_id")
+  bankAccountId String           @map("bank_account_id")
+  amount        Decimal          @db.Decimal(18, 2)
+  paidAt        DateTime         @default(now()) @map("paid_at")
+  method        String?
+  notes         String?
+
+  workspace   Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  bankAccount ChartOfAccount @relation(fields: [bankAccountId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, referenceType, referenceId])
+  @@map("payments")
+}
+
+// ==================== MODUL 5: PEMBELIAN & APPROVAL / P2P (6) ====================
+model PurchaseRequest {
+  id              String         @id @default(cuid())
+  workspaceId     String         @map("workspace_id")
+  requestNumber   String         @map("request_number")
+  requesterName   String         @map("requester_name")
+  neededBy        DateTime?      @map("needed_by")
+  status          DocumentStatus @default(DRAFT)
+  estimatedAmount Decimal        @default(0) @map("estimated_amount") @db.Decimal(18, 2)
+  metadataJson    Json?          @map("metadata_json")
+  createdAt       DateTime       @default(now()) @map("created_at")
+
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  purchaseOrders PurchaseOrder[]
+
+  @@unique([workspaceId, requestNumber])
+  @@map("purchase_requests")
+}
+
+model PurchaseOrder {
+  id                String         @id @default(cuid())
+  workspaceId       String         @map("workspace_id")
+  vendorId          String         @map("vendor_id")
+  purchaseRequestId String?        @map("purchase_request_id")
+  poNumber          String         @map("po_number")
+  orderDate         DateTime       @default(now()) @map("order_date")
+  status            DocumentStatus @default(DRAFT)
+  totalAmount       Decimal        @default(0) @map("total_amount") @db.Decimal(18, 2)
+  metadataJson      Json?          @map("metadata_json")
+  createdAt         DateTime       @default(now()) @map("created_at")
+
+  workspace       Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  vendor          Contact          @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  purchaseRequest PurchaseRequest? @relation(fields: [purchaseRequestId], references: [id], onDelete: SetNull)
+  vendorBills     VendorBill[]
+
+  @@unique([workspaceId, poNumber])
+  @@map("purchase_orders")
+}
+
+model VendorBill {
+  id              String         @id @default(cuid())
+  workspaceId     String         @map("workspace_id")
+  vendorId        String         @map("vendor_id")
+  purchaseOrderId String?        @map("purchase_order_id")
+  projectId       String?        @map("project_id")
+  billNumber      String         @map("bill_number")
+  billDate        DateTime       @default(now()) @map("bill_date")
+  dueDate         DateTime       @map("due_date")
+  status          DocumentStatus @default(DRAFT)
+  subtotal        Decimal        @default(0) @db.Decimal(18, 2)
+  taxAmount       Decimal        @default(0) @map("tax_amount") @db.Decimal(18, 2)
+  totalAmount     Decimal        @default(0) @map("total_amount") @db.Decimal(18, 2)
+  paidAmount      Decimal        @default(0) @map("paid_amount") @db.Decimal(18, 2)
+  metadataJson    Json?          @map("metadata_json")
+  createdAt       DateTime       @default(now()) @map("created_at")
+
+  workspace     Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  vendor        Contact          @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  purchaseOrder PurchaseOrder?   @relation(fields: [purchaseOrderId], references: [id], onDelete: SetNull)
+  project       Project?         @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  lines         VendorBillLine[]
+
+  @@unique([workspaceId, billNumber])
+  @@index([workspaceId, status])
+  @@map("vendor_bills")
+}
+
+model VendorBillLine {
+  id           String  @id @default(cuid())
+  vendorBillId String  @map("vendor_bill_id")
+  itemId       String? @map("item_id")
+  description  String
+  quantity     Decimal @default(1) @db.Decimal(14, 4)
+  unitCost     Decimal @default(0) @map("unit_cost") @db.Decimal(18, 2)
+  lineTotal    Decimal @default(0) @map("line_total") @db.Decimal(18, 2)
+
+  vendorBill VendorBill @relation(fields: [vendorBillId], references: [id], onDelete: Cascade)
+  item       Item?      @relation(fields: [itemId], references: [id], onDelete: SetNull)
+
+  @@index([vendorBillId])
+  @@map("vendor_bill_lines")
+}
+
+model ApprovalRule {
+  id             String   @id @default(cuid())
+  workspaceId    String   @map("workspace_id")
+  entityType     String   @map("entity_type")
+  minAmount      Decimal  @default(0) @map("min_amount") @db.Decimal(18, 2)
+  maxAmount      Decimal? @map("max_amount") @db.Decimal(18, 2)
+  requiredRoleId String   @map("required_role_id")
+  stepOrder      Int      @default(1) @map("step_order")
+
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  requiredRole Role      @relation(fields: [requiredRoleId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, entityType])
+  @@map("approval_rules")
+}
+
+model ApprovalLog {
+  id          String   @id @default(cuid())
+  workspaceId String   @map("workspace_id")
+  entityType  String   @map("entity_type")
+  entityId    String   @map("entity_id")
+  approverId  String   @map("approver_id")
+  decision    String
+  notes       String?
+  decidedAt   DateTime @default(now()) @map("decided_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  approver  User      @relation(fields: [approverId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, entityType, entityId])
+  @@map("approval_logs")
+}
+
+// ==================== MODUL 6: INVENTORY & GUDANG (4) ====================
+model Warehouse {
+  id          String  @id @default(cuid())
+  workspaceId String  @map("workspace_id")
+  branchId    String? @map("branch_id")
+  code        String
+  name        String
+  location    String?
+
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  branch         Branch?         @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  stockLevels    StockLevel[]
+  stockMovements StockMovement[]
+  stockOpnames   StockOpname[]
+
+  @@unique([workspaceId, code])
+  @@map("warehouses")
+}
+
+model StockLevel {
+  id          String   @id @default(cuid())
+  warehouseId String   @map("warehouse_id")
+  itemId      String   @map("item_id")
+  qtyOnHand   Decimal  @default(0) @map("qty_on_hand") @db.Decimal(14, 4)
+  minStock    Decimal  @default(0) @map("min_stock") @db.Decimal(14, 4)
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  item      Item      @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@unique([warehouseId, itemId])
+  @@map("stock_levels")
+}
+
+model StockMovement {
+  id            String            @id @default(cuid())
+  workspaceId   String            @map("workspace_id")
+  warehouseId   String            @map("warehouse_id")
+  itemId        String            @map("item_id")
+  movementType  StockMovementType @map("movement_type")
+  quantity      Decimal           @db.Decimal(14, 4)
+  referenceType String?           @map("reference_type")
+  referenceId   String?           @map("reference_id")
+  notes         String?
+  movedAt       DateTime          @default(now()) @map("moved_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  item      Item      @relation(fields: [itemId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, itemId, movedAt])
+  @@map("stock_movements")
+}
+
+model StockOpname {
+  id          String         @id @default(cuid())
+  workspaceId String         @map("workspace_id")
+  warehouseId String         @map("warehouse_id")
+  opnameDate  DateTime       @default(now()) @map("opname_date")
+  status      DocumentStatus @default(DRAFT)
+  summaryJson Json?          @map("summary_json")
+  notes       String?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, warehouseId])
+  @@map("stock_opnames")
+}
+
+// ==================== MODUL 7: PROJECT & RAB (4) ====================
+model Project {
+  id            String        @id @default(cuid())
+  workspaceId   String        @map("workspace_id")
+  clientId      String?       @map("client_id")
+  code          String
+  name          String
+  status        ProjectStatus @default(PLANNING)
+  startDate     DateTime?     @map("start_date")
+  endDate       DateTime?     @map("end_date")
+  contractValue Decimal       @default(0) @map("contract_value") @db.Decimal(18, 2)
+  metadataJson  Json?         @map("metadata_json")
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  workspace   Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client      Contact?            @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  budgetLines ProjectBudgetLine[]
+  milestones  ProjectMilestone[]
+  expenses    ProjectExpense[]
+  invoices    Invoice[]
+  vendorBills VendorBill[]
+
+  @@unique([workspaceId, code])
+  @@index([workspaceId, status])
+  @@map("projects")
+}
+
+model ProjectBudgetLine {
+  id            String  @id @default(cuid())
+  projectId     String  @map("project_id")
+  category      String
+  description   String
+  plannedAmount Decimal @default(0) @map("planned_amount") @db.Decimal(18, 2)
+  actualAmount  Decimal @default(0) @map("actual_amount") @db.Decimal(18, 2)
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("project_budget_lines")
+}
+
+model ProjectMilestone {
+  id            String    @id @default(cuid())
+  projectId     String    @map("project_id")
+  title         String
+  dueDate       DateTime? @map("due_date")
+  billingAmount Decimal   @default(0) @map("billing_amount") @db.Decimal(18, 2)
+  isCompleted   Boolean   @default(false) @map("is_completed")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("project_milestones")
+}
+
+model ProjectExpense {
+  id          String   @id @default(cuid())
+  projectId   String   @map("project_id")
+  category    String
+  description String
+  amount      Decimal  @db.Decimal(18, 2)
+  expenseDate DateTime @default(now()) @map("expense_date")
+  receiptUrl  String?  @map("receipt_url")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, expenseDate])
+  @@map("project_expenses")
+}
+
+// ==================== MODUL 8: AI & KANVAS MODULAR (4) ====================
+model BlockCatalog {
+  id                String  @id @default(cuid())
+  code              String  @unique
+  name              String
+  category          String
+  description       String?
+  defaultGridSpan   Int     @default(6) @map("default_grid_span")
+  defaultConfigJson Json    @map("default_config_json")
+  isActive          Boolean @default(true) @map("is_active")
+
+  pageBlocks PageBlock[]
+
+  @@map("block_catalog")
+}
+
+model WorkspacePage {
+  id          String @id @default(cuid())
+  workspaceId String @map("workspace_id")
+  title       String
+  slug        String
+  icon        String @default("LayoutDashboard")
+  orderIndex  Int    @default(0) @map("order_index")
+
+  workspace Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  blocks    PageBlock[]
+
+  @@unique([workspaceId, slug])
+  @@index([workspaceId, orderIndex])
+  @@map("workspace_pages")
+}
+
+model PageBlock {
+  id            String @id @default(cuid())
+  pageId        String @map("page_id")
+  blockCode     String @map("block_code")
+  gridSpan      Int    @default(6) @map("grid_span")
+  orderIndex    Int    @default(0) @map("order_index")
+  schemaVersion Int    @default(1) @map("schema_version")
+  configJson    Json   @map("config_json")
+
+  page  WorkspacePage @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  block BlockCatalog  @relation(fields: [blockCode], references: [code], onDelete: Restrict)
+
+  @@index([pageId, orderIndex])
+  @@map("page_blocks")
+}
+
+model AiGenerationLog {
+  id           String   @id @default(cuid())
+  workspaceId  String   @map("workspace_id")
+  userId       String?  @map("user_id")
+  prompt       String
+  modelUsed    String   @map("model_used")
+  outputJson   Json     @map("output_json")
+  status       String
+  inputTokens  Int?     @map("input_tokens")
+  outputTokens Int?     @map("output_tokens")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdAt])
+  @@map("ai_generation_logs")
+}

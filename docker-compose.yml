@@ -1,0 +1,31 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: arkatra-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: arkatra
+      POSTGRES_PASSWORD: arkatra_dev_password
+      POSTGRES_DB: arkatra_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - arkatra_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arkatra -d arkatra_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  adminer:
+    image: adminer:latest
+    container_name: arkatra-adminer
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  arkatra_pgdata:
